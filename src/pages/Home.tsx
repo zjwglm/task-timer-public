@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { trpc } from "@/providers/trpc";
 import { Button } from "@/components/ui/button";
-import { LogIn, LogOut, User, Clock, Loader2, StickyNote } from "lucide-react";
+import { LogIn, LogOut, User, Clock, Loader2, StickyNote, LayoutGrid } from "lucide-react";
 import { useNavigate } from "react-router";
 import Notes from "./Notes";
 
@@ -204,18 +204,36 @@ export default function Home() {
       {/* Auth Bar */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100 shrink-0">
         {isWide ? (
-          <span className="text-sm font-medium text-gray-700 flex items-center gap-1.5">
-            <Clock className="w-3.5 h-3.5" />
-            Task Timer
-          </span>
+          <div className="flex items-center gap-4">
+            <span className="text-sm font-medium text-gray-700 flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5" />
+              Task Timer
+            </span>
+            <button
+              onClick={() => navigate("/board")}
+              className="text-sm text-gray-400 hover:text-gray-600 transition-colors flex items-center gap-1"
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              宽表
+            </button>
+          </div>
         ) : (
-          <button
-            onClick={() => navigate("/notes")}
-            className="text-sm text-gray-400 hover:text-gray-600 transition-colors flex items-center gap-1"
-          >
-            <StickyNote className="w-3.5 h-3.5" />
-            便签
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => navigate("/notes")}
+              className="text-sm text-gray-400 hover:text-gray-600 transition-colors flex items-center gap-1"
+            >
+              <StickyNote className="w-3.5 h-3.5" />
+              便签
+            </button>
+            <button
+              onClick={() => navigate("/board")}
+              className="text-sm text-gray-400 hover:text-gray-600 transition-colors flex items-center gap-1"
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              宽表
+            </button>
+          </div>
         )}
         <div className="flex items-center gap-3">
           <span className="text-xs text-gray-400">{saveStatus}</span>

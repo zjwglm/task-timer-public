@@ -12,6 +12,7 @@ import {
   Clock,
   User,
   RefreshCw,
+  LayoutGrid,
 } from "lucide-react";
 import { useNavigate } from "react-router";
 
@@ -456,6 +457,13 @@ export default function Notes({ embedded = false }: { embedded?: boolean }) {
           >
             <Clock className="w-3.5 h-3.5" />
             打卡
+          </button>
+          <button
+            onClick={() => navigate("/board")}
+            className="text-sm text-gray-400 hover:text-gray-600 transition-colors flex items-center gap-1"
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+            宽表
           </button>
         </div>
         <div className="flex items-center gap-3">
