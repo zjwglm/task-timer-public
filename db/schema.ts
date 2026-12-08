@@ -82,6 +82,7 @@ export const boardColumns = mysqlTable("board_columns", {
   title: varchar("title", { length: 255 }).notNull().default(""),
   content: text("content").notNull().default(""),
   color: varchar("color", { length: 20 }).notNull().default("yellow"),
+  archived: boolean("archived").notNull().default(false),
   position: bigint("position", { mode: "number" }).notNull().default(0),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt")
