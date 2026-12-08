@@ -72,14 +72,15 @@ export const notes = mysqlTable("notes", {
 export type Note = typeof notes.$inferSelect;
 export type InsertNote = typeof notes.$inferInsert;
 
-/* ---- 大宽表（与便签完全独立的一套数据） ----
- * 每一列对应生活中的一个事项（一门课、一类家务…），
- * 列内每一行是一条任务，done 为完成标记。 */
+/* ---- 宽表（与便签完全独立的一套数据） ----
+ * 每一列对应生活中的一个事项（一门课、一类家务…）。
+ * 列内是和便签一样的自由文本：\n 换行，**文字** 表示加粗。 */
 
 export const boardColumns = mysqlTable("board_columns", {
   id: serial("id").primaryKey(),
   userId: bigint("userId", { mode: "number", unsigned: true }).notNull(),
   title: varchar("title", { length: 255 }).notNull().default(""),
+  content: text("content").notNull().default(""),
   color: varchar("color", { length: 20 }).notNull().default("yellow"),
   position: bigint("position", { mode: "number" }).notNull().default(0),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
@@ -91,20 +92,3 @@ export const boardColumns = mysqlTable("board_columns", {
 
 export type BoardColumn = typeof boardColumns.$inferSelect;
 export type InsertBoardColumn = typeof boardColumns.$inferInsert;
-
-export const boardRows = mysqlTable("board_rows", {
-  id: serial("id").primaryKey(),
-  userId: bigint("userId", { mode: "number", unsigned: true }).notNull(),
-  columnId: bigint("columnId", { mode: "number", unsigned: true }).notNull(),
-  content: text("content").notNull().default(""),
-  done: boolean("done").notNull().default(false),
-  position: bigint("position", { mode: "number" }).notNull().default(0),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt")
-    .defaultNow()
-    .notNull()
-    .$onUpdate(() => new Date()),
-});
-
-export type BoardRow = typeof boardRows.$inferSelect;
-export type InsertBoardRow = typeof boardRows.$inferInsert;
