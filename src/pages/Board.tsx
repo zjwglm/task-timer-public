@@ -1,7 +1,9 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { trpc } from "@/providers/trpc";
 import { Button } from "@/components/ui/button";
+import { NoteEditor } from "@/components/NoteEditor";
+import { toHtml, serializeEditor } from "@/lib/noteContent";
 import {
   Loader2,
   LogOut,
@@ -29,27 +31,13 @@ const COLOR_BG: Record<ColumnColor, string> = {
   pink: "#fdf2f8",
 };
 
-type BoardRowT = {
-  id: number;
-  columnId: number;
-  content: string;
-  done: boolean;
-  position: number;
-};
-
 type BoardColumnT = {
   id: number;
   title: string;
+  content: string;
   color: string;
-  rows: BoardRowT[];
+  updatedAt: Date | string;
 };
-
-/* textarea 自适应行高（内容多少决定高度，不显示滚动条） */
-function grow(el: HTMLTextAreaElement | null) {
-  if (!el) return;
-  el.style.height = "0px";
-  el.style.height = el.scrollHeight + "px";
-}
 
 export default function Board() {
   const { user, isAuthenticated, isLoading: authLoading, logout } = useAuth();
@@ -57,15 +45,15 @@ export default function Board() {
   const utils = trpc.useUtils();
 
   const [saveStatus, setSaveStatus] = useState("");
-  // 行内容草稿（未送达云端的本地修改）与防抖计时器
-  const drafts = useRef(new Map<number, string>());
-  const saveTimers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
-  // 列标题草稿
+  // 每列的本地草稿和防抖计时器（与便签同一套保存策略）
+  const drafts = useRef<Record<number, string>>({});
+  const saveTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
+  // 列 id → 编辑器 DOM（用于跨设备同步时直接更新内容）
+  const editors = useRef(new Map<number, HTMLDivElement>());
+  // 每列最近一次确认与云端一致的内容（避免重复写入 DOM）
+  const lastSynced = useRef<Record<number, string>>({});
+  // 列标题草稿（失焦时保存）
   const titleDrafts = useRef(new Map<number, string>());
-  // rowId → textarea DOM，用于新建/拆分/删除行后移动焦点
-  const rowEls = useRef(new Map<number, HTMLTextAreaElement>());
-  // 数据刷新后需要聚焦的行
-  const pendingFocus = useRef<{ rowId: number; caret: "start" | "end" } | null>(null);
 
   // 整体缩放：一屏看全所有列（记忆在本机）
   const [zoom, setZoom] = useState(() => {
@@ -80,32 +68,23 @@ export default function Board() {
     undefined,
     { enabled: isAuthenticated }
   );
+  const columns = (data?.columns as BoardColumnT[] | undefined) ?? [];
 
-  const columns = useMemo<BoardColumnT[]>(
-    () => (data?.columns as BoardColumnT[] | undefined) ?? [],
-    [data]
-  );
-
-  const invalidate = useCallback(
-    () => utils.board.list.invalidate(),
-    [utils]
-  );
+  const invalidate = useCallback(() => utils.board.list.invalidate(), [utils]);
 
   const addColumn = trpc.board.addColumn.useMutation({ onSuccess: invalidate });
-  const updateColumn = trpc.board.updateColumn.useMutation({ onSuccess: invalidate });
   const moveColumn = trpc.board.moveColumn.useMutation({ onSuccess: invalidate });
   const deleteColumn = trpc.board.deleteColumn.useMutation({ onSuccess: invalidate });
-  const addRow = trpc.board.addRow.useMutation({ onSuccess: invalidate });
-  const updateRow = trpc.board.updateRow.useMutation({
+
+  const updateColumn = trpc.board.updateColumn.useMutation({
     onSuccess: () => {
       setSaveStatus("已保存");
       invalidate();
     },
     onError: () => setSaveStatus("保存失败"),
   });
-  const updateRowRef = useRef(updateRow);
-  updateRowRef.current = updateRow;
-  const deleteRow = trpc.board.deleteRow.useMutation({ onSuccess: invalidate });
+  const updateColumnRef = useRef(updateColumn);
+  updateColumnRef.current = updateColumn;
 
   useEffect(() => {
     if (!saveStatus) return;
@@ -113,82 +92,60 @@ export default function Board() {
     return () => clearTimeout(t);
   }, [saveStatus]);
 
-  /* ---------- 行编辑：草稿 + 防抖保存 ----------
-   * 草稿在"云端内容与之相等"之前一直保留（见下方收敛 effect），
-   * 避免保存后、刷新回来之前的瞬间输入框跳回旧文字。 */
+  // 某列是否有"尚未送达云端"的本地修改
+  const hasPending = (id: number) =>
+    drafts.current[id] !== undefined || saveTimers.current[id] !== undefined;
 
-  const saveDraft = useCallback((rowId: number, content: string) => {
-    updateRowRef.current.mutate({ id: rowId, content });
+  /* ---------- 列内容编辑：草稿 + 防抖保存（同便签） ---------- */
+
+  const handleEdit = useCallback((id: number, content: string) => {
+    drafts.current[id] = content;
+    clearTimeout(saveTimers.current[id]);
+    saveTimers.current[id] = setTimeout(() => {
+      delete saveTimers.current[id];
+      const c = drafts.current[id];
+      delete drafts.current[id];
+      if (c !== undefined) updateColumnRef.current.mutate({ id, content: c });
+    }, 1200);
   }, []);
 
-  const handleRowChange = useCallback(
-    (rowId: number, value: string) => {
-      drafts.current.set(rowId, value);
-      const timers = saveTimers.current;
-      clearTimeout(timers.get(rowId));
-      timers.set(
-        rowId,
-        setTimeout(() => {
-          timers.delete(rowId);
-          const c = drafts.current.get(rowId);
-          if (c !== undefined) saveDraft(rowId, c);
-        }, 1200)
-      );
-    },
-    [saveDraft]
-  );
-
-  // 立即保存某行并取消它的防抖（用于 blur / 回车拆行前）
-  const flushRow = useCallback(
-    (rowId: number) => {
-      clearTimeout(saveTimers.current.get(rowId));
-      saveTimers.current.delete(rowId);
-      const c = drafts.current.get(rowId);
-      if (c !== undefined) saveDraft(rowId, c);
-    },
-    [saveDraft]
-  );
-
-  // 行即将被删除：清掉它的草稿和防抖，避免保存到已删除的行上
-  const discardRow = useCallback((rowId: number) => {
-    clearTimeout(saveTimers.current.get(rowId));
-    saveTimers.current.delete(rowId);
-    drafts.current.delete(rowId);
-  }, []);
-
-  const flushAll = useCallback(() => {
-    for (const [rowId, timer] of Array.from(saveTimers.current.entries())) {
-      clearTimeout(timer);
-      const c = drafts.current.get(rowId);
-      if (c !== undefined) updateRowRef.current.mutate({ id: rowId, content: c });
+  // 立刻把所有待保存的修改发出去（切走页面/关闭页面时调用）
+  const flushPendingSaves = useCallback(() => {
+    for (const idStr of Object.keys(saveTimers.current)) {
+      const id = Number(idStr);
+      clearTimeout(saveTimers.current[id]);
+      delete saveTimers.current[id];
+      const content = drafts.current[id];
+      if (content !== undefined) {
+        updateColumnRef.current.mutate({ id, content });
+        delete drafts.current[id];
+      }
     }
-    saveTimers.current.clear();
-    drafts.current.clear();
   }, []);
 
-  // 卸载时清除防抖计时器
+  // 卸载时清除所有防抖计时器
   useEffect(() => {
     const timers = saveTimers.current;
-    return () => timers.forEach(clearTimeout);
+    return () => Object.values(timers).forEach(clearTimeout);
   }, []);
 
   /* ---------- 同步策略：只在打开 / 切回页面 / 手动刷新时拉取，不做定时轮询 ---------- */
 
   const syncFromCloud = useCallback(() => {
-    flushAll();
+    flushPendingSaves();
     invalidate()
       .then(() => setSaveStatus("已从云端同步"))
       .catch(() => setSaveStatus("同步失败"));
-  }, [flushAll, invalidate]);
+  }, [flushPendingSaves, invalidate]);
 
   useEffect(() => {
     const onVisible = () => {
       if (document.visibilityState === "visible") syncFromCloud();
     };
     const onHidden = () => {
-      if (document.visibilityState === "hidden") flushAll();
+      if (document.visibilityState === "hidden") flushPendingSaves();
     };
-    const onPageHide = () => flushAll();
+    const onPageHide = () => flushPendingSaves();
     document.addEventListener("visibilitychange", onVisible);
     document.addEventListener("visibilitychange", onHidden);
     window.addEventListener("focus", syncFromCloud);
@@ -199,9 +156,9 @@ export default function Board() {
       window.removeEventListener("focus", syncFromCloud);
       window.removeEventListener("pagehide", onPageHide);
     };
-  }, [syncFromCloud, flushAll]);
+  }, [syncFromCloud, flushPendingSaves]);
 
-  // 首次打开：数据加载完成后提示一次
+  // 首次打开页面：数据加载完成后提示一次
   const firstLoadDone = useRef(false);
   useEffect(() => {
     if (!firstLoadDone.current && !boardLoading && data) {
@@ -210,113 +167,46 @@ export default function Board() {
     }
   }, [boardLoading, data]);
 
-  // 数据刷新后：1) 清理已与云端一致的草稿；2) 把焦点移到刚新建/拆分/删除后该去的行
+  // 跨设备同步：数据变化时，直接更新编辑器内容。
+  // 唯一跳过条件：这一列有"还没送达云端"的本地修改（避免覆盖正在输入的内容）。
+  useEffect(() => {
+    if (!data) return;
+    for (const col of columns) {
+      const el = editors.current.get(col.id);
+      if (!el) continue;
+      if (hasPending(col.id)) continue;
+      if (lastSynced.current[col.id] === col.content) continue;
+      // 双保险：编辑器当前序列化结果与云端一致时也无需触碰 DOM
+      if (serializeEditor(el) === col.content) {
+        lastSynced.current[col.id] = col.content;
+        continue;
+      }
+      el.innerHTML = toHtml(col.content);
+      lastSynced.current[col.id] = col.content;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+
+  // 列标题与云端一致后清理草稿
   useEffect(() => {
     for (const col of columns) {
-      for (const row of col.rows) {
-        const d = drafts.current.get(row.id);
-        if (d !== undefined && d === row.content) drafts.current.delete(row.id);
-      }
       const td = titleDrafts.current.get(col.id);
       if (td !== undefined && td === col.title) titleDrafts.current.delete(col.id);
     }
-
-    const pf = pendingFocus.current;
-    if (!pf) return;
-    const el = rowEls.current.get(pf.rowId);
-    if (!el) return; // 数据还没回来，下次刷新再试
-    pendingFocus.current = null;
-    el.focus();
-    const pos = pf.caret === "end" ? el.value.length : 0;
-    el.setSelectionRange(pos, pos);
-    grow(el);
-  }, [columns]);
-
-  /* ---------- 行操作 ---------- */
-
-  const handleRowKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLTextAreaElement>, col: BoardColumnT, row: BoardRowT) => {
-      const el = e.currentTarget;
-      // Enter：拆成两行（光标前留在本行，光标后成为下一行）
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        const pos = el.selectionStart ?? el.value.length;
-        const before = el.value.slice(0, pos);
-        const after = el.value.slice(pos);
-        // 本行立刻只剩光标前的内容（草稿先顶上，不等服务器回来）
-        drafts.current.set(row.id, before);
-        saveDraft(row.id, before);
-        addRow.mutate(
-          { columnId: col.id, content: after, afterRowId: row.id },
-          {
-            onSuccess: (res) => {
-              pendingFocus.current = { rowId: res.id, caret: "start" };
-            },
-          }
-        );
-      } else if (e.key === "Backspace" && el.value === "") {
-        // 空行退格 = 删除该行，焦点移到上一行末尾
-        e.preventDefault();
-        const idx = col.rows.findIndex((r) => r.id === row.id);
-        const prev = idx > 0 ? col.rows[idx - 1] : null;
-        if (prev) pendingFocus.current = { rowId: prev.id, caret: "end" };
-        discardRow(row.id);
-        deleteRow.mutate({ id: row.id });
-      }
-    },
-    [saveDraft, addRow, deleteRow, discardRow]
-  );
-
-  const handleToggleDone = useCallback(
-    (row: BoardRowT) => {
-      flushRow(row.id);
-      updateRowRef.current.mutate({ id: row.id, done: !row.done });
-    },
-    [flushRow]
-  );
-
-  const handleDeleteRow = useCallback(
-    (col: BoardColumnT, row: BoardRowT) => {
-      if (row.content && !window.confirm(`删除这一行吗？\n${row.content}`)) return;
-      const idx = col.rows.findIndex((r) => r.id === row.id);
-      const prev = idx > 0 ? col.rows[idx - 1] : null;
-      if (prev) pendingFocus.current = { rowId: prev.id, caret: "end" };
-      discardRow(row.id);
-      deleteRow.mutate({ id: row.id });
-    },
-    [deleteRow, discardRow]
-  );
-
-  const handleAddRow = useCallback(
-    (col: BoardColumnT) => {
-      const last = col.rows[col.rows.length - 1];
-      addRow.mutate(
-        { columnId: col.id, content: "", afterRowId: last?.id },
-        {
-          onSuccess: (res) => {
-            pendingFocus.current = { rowId: res.id, caret: "start" };
-          },
-        }
-      );
-    },
-    [addRow]
-  );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
 
   /* ---------- 列操作 ---------- */
-
-  const handleTitleChange = useCallback((colId: number, value: string) => {
-    titleDrafts.current.set(colId, value);
-  }, []);
 
   const flushTitle = useCallback(
     (colId: number) => {
       const t = titleDrafts.current.get(colId);
-      if (t !== undefined) {
-        const cur = columns.find((c) => c.id === colId);
-        if (t !== cur?.title) updateColumn.mutate({ id: colId, title: t });
-      }
+      if (t === undefined) return;
+      const cur = columns.find((c) => c.id === colId);
+      if (t !== cur?.title) updateColumnRef.current.mutate({ id: colId, title: t });
     },
-    [updateColumn, columns]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [data]
   );
 
   const handleCycleColor = useCallback(
@@ -325,15 +215,15 @@ export default function Board() {
         ? (col.color as ColumnColor)
         : "yellow";
       const next = COLOR_ORDER[(COLOR_ORDER.indexOf(cur) + 1) % COLOR_ORDER.length];
-      updateColumn.mutate({ id: col.id, color: next });
+      updateColumnRef.current.mutate({ id: col.id, color: next });
     },
-    [updateColumn]
+    []
   );
 
   const handleDeleteColumn = useCallback(
     (col: BoardColumnT) => {
       const label = col.title || "（未命名）";
-      if (window.confirm(`确定删除「${label}」这一列吗？列内 ${col.rows.length} 行都会删除。`)) {
+      if (window.confirm(`确定删除「${label}」这一列吗？列内的文字都会被删除。`)) {
         deleteColumn.mutate({ id: col.id });
       }
     },
@@ -341,8 +231,12 @@ export default function Board() {
   );
 
   const handleAddColumn = useCallback(() => {
-    addColumn.mutate({ title: "", color: COLOR_ORDER[columns.length % COLOR_ORDER.length] });
-  }, [addColumn, columns.length]);
+    addColumn.mutate({
+      title: "",
+      color: COLOR_ORDER[columns.length % COLOR_ORDER.length],
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addColumn, data]);
 
   /* ---------- 缩放 ---------- */
 
@@ -362,8 +256,8 @@ export default function Board() {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center px-4">
         <div className="text-center space-y-6">
-          <h1 className="text-3xl font-semibold text-gray-800">大宽表</h1>
-          <p className="text-gray-500 text-sm">登录后同步你的大宽表</p>
+          <h1 className="text-3xl font-semibold text-gray-800">宽表</h1>
+          <p className="text-gray-500 text-sm">登录后同步你的宽表</p>
           <Button size="lg" className="w-48" onClick={() => navigate("/login")}>
             去登录
           </Button>
@@ -385,7 +279,7 @@ export default function Board() {
       {/* 顶栏 */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200 bg-white shrink-0 gap-2">
         <div className="flex items-center gap-4 min-w-0">
-          <h1 className="text-base font-medium text-gray-800 shrink-0">大宽表</h1>
+          <h1 className="text-base font-medium text-gray-800 shrink-0">宽表</h1>
           <div className="flex items-center gap-3 text-sm">
             <button
               onClick={() => navigate("/")}
@@ -448,44 +342,34 @@ export default function Board() {
         </div>
       </div>
 
-      {/* 提示条：只在空表时显示 */}
-      {columns.length === 0 && (
-        <div className="px-4 py-2 text-xs text-gray-400 bg-white/60 border-b border-gray-100 shrink-0">
-          点最右侧的「新建一列」开始：每一列对应一个事项（一门课、一类家务…），列内一行一条任务；行尾敲
-          [ ] 或 [x] 就是完成标记。
-        </div>
-      )}
-
-      {/* 大宽表：列贴在一起，横向滑动 */}
+      {/* 宽表：列贴在一起，横向滑动；列内是便签式自由文本 */}
       <div className="flex-1 overflow-auto">
         <div
           className="flex items-stretch min-h-full w-max min-w-full p-3"
           style={{ fontSize: `${14 * zoom}px` }}
         >
           {columns.map((col, colIdx) => (
-            <Column
+            <ColumnCard
               key={col.id}
               col={col}
               colIdx={colIdx}
               totalCols={columns.length}
-              zoom={zoom}
               draftTitle={titleDrafts.current.get(col.id)}
-              getDraft={(rowId) => drafts.current.get(rowId)}
-              registerRowEl={(rowId, el) => {
-                if (el) rowEls.current.set(rowId, el);
-                else rowEls.current.delete(rowId);
-              }}
-              onTitleChange={handleTitleChange}
-              onTitleBlur={flushTitle}
+              onTitleChange={(v) => titleDrafts.current.set(col.id, v)}
+              onTitleBlur={() => flushTitle(col.id)}
               onMove={(dir) => moveColumn.mutate({ id: col.id, dir })}
               onCycleColor={() => handleCycleColor(col)}
               onDeleteColumn={() => handleDeleteColumn(col)}
-              onRowChange={handleRowChange}
-              onRowBlur={flushRow}
-              onRowKeyDown={(e, row) => handleRowKeyDown(e, col, row)}
-              onToggleDone={handleToggleDone}
-              onDeleteRow={(row) => handleDeleteRow(col, row)}
-              onAddRow={() => handleAddRow(col)}
+              onEdit={handleEdit}
+              registerEditor={(el) => {
+                if (el) {
+                  editors.current.set(col.id, el);
+                  lastSynced.current[col.id] = col.content;
+                } else {
+                  editors.current.delete(col.id);
+                  delete lastSynced.current[col.id];
+                }
+              }}
             />
           ))}
 
@@ -509,52 +393,44 @@ export default function Board() {
   );
 }
 
-/* ---------- 单列 ---------- */
+/* ---------- 单列：列头 + 便签式自由文本 ---------- */
 
-function Column({
+function ColumnCard({
   col,
   colIdx,
   totalCols,
-  zoom,
   draftTitle,
-  getDraft,
-  registerRowEl,
   onTitleChange,
   onTitleBlur,
   onMove,
   onCycleColor,
   onDeleteColumn,
-  onRowChange,
-  onRowBlur,
-  onRowKeyDown,
-  onToggleDone,
-  onDeleteRow,
-  onAddRow,
+  onEdit,
+  registerEditor,
 }: {
   col: BoardColumnT;
   colIdx: number;
   totalCols: number;
-  zoom: number;
   draftTitle: string | undefined;
-  getDraft: (rowId: number) => string | undefined;
-  registerRowEl: (rowId: number, el: HTMLTextAreaElement | null) => void;
-  onTitleChange: (colId: number, value: string) => void;
-  onTitleBlur: (colId: number) => void;
+  onTitleChange: (value: string) => void;
+  onTitleBlur: () => void;
   onMove: (dir: "left" | "right") => void;
   onCycleColor: () => void;
   onDeleteColumn: () => void;
-  onRowChange: (rowId: number, value: string) => void;
-  onRowBlur: (rowId: number) => void;
-  onRowKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>, row: BoardRowT) => void;
-  onToggleDone: (row: BoardRowT) => void;
-  onDeleteRow: (row: BoardRowT) => void;
-  onAddRow: () => void;
+  onEdit: (id: number, content: string) => void;
+  registerEditor: (el: HTMLDivElement | null) => void;
 }) {
   const colorKey = (COLOR_BG as Record<string, string>)[col.color]
     ? (col.color as ColumnColor)
     : "yellow";
 
-  const doneCount = col.rows.filter((r) => r.done).length;
+  // 初始内容只在挂载时计算一次（之后编辑器 DOM 由浏览器接管，
+  // 跨设备同步由父组件通过 registerEditor 拿到的元素直接更新）
+  const [initialHtml] = useState(() => toHtml(col.content));
+  const handleEditorInput = useCallback(
+    (text: string) => onEdit(col.id, text),
+    [onEdit, col.id]
+  );
 
   return (
     <section
@@ -569,11 +445,11 @@ function Column({
     >
       {/* 列头 */}
       <header className="shrink-0 border-b border-black/10 bg-white/50">
-        <div className="flex items-center gap-1 px-2 pt-2">
+        <div className="flex items-center gap-1 px-2 py-2">
           <input
             value={draftTitle ?? col.title}
-            onChange={(e) => onTitleChange(col.id, e.target.value)}
-            onBlur={() => onTitleBlur(col.id)}
+            onChange={(e) => onTitleChange(e.target.value)}
+            onBlur={onTitleBlur}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
@@ -614,129 +490,16 @@ function Column({
             <Trash2 className="w-3.5 h-3.5" />
           </button>
         </div>
-        <div className="px-3 pb-1.5 text-[0.75em] text-gray-400 tabular-nums">
-          {doneCount}/{col.rows.length}
-        </div>
       </header>
 
-      {/* 行列表 */}
-      <div className="flex-1 overflow-y-auto py-1">
-        {col.rows.map((row) => (
-          <Row
-            key={row.id}
-            row={row}
-            zoom={zoom}
-            draft={getDraft(row.id)}
-            registerEl={(el) => registerRowEl(row.id, el)}
-            onChange={(v) => onRowChange(row.id, v)}
-            onBlur={() => onRowBlur(row.id)}
-            onKeyDown={(e) => onRowKeyDown(e, row)}
-            onToggleDone={() => onToggleDone(row)}
-            onDelete={() => onDeleteRow(row)}
-          />
-        ))}
-        {col.rows.length === 0 && (
-          <p className="text-center text-gray-300 py-4" style={{ fontSize: "0.85em" }}>
-            空列，点击下方按钮添加
-          </p>
-        )}
+      {/* 自由文本正文：和便签完全一致的编辑体验 */}
+      <div className="flex-1 min-h-0 flex flex-col px-3 py-2">
+        <NoteEditor
+          initialHtml={initialHtml}
+          onInput={handleEditorInput}
+          register={registerEditor}
+        />
       </div>
-
-      {/* 添加行 */}
-      <button
-        onClick={onAddRow}
-        className="shrink-0 mx-2 mb-2 py-1 rounded border border-dashed border-gray-300 text-gray-400 hover:text-gray-600 hover:border-gray-400 transition-colors flex items-center justify-center gap-1"
-        style={{ fontSize: "0.8em" }}
-      >
-        <Plus className="w-3 h-3" />
-        添加一行
-      </button>
     </section>
-  );
-}
-
-/* ---------- 单行 ---------- */
-
-function Row({
-  row,
-  zoom,
-  draft,
-  registerEl,
-  onChange,
-  onBlur,
-  onKeyDown,
-  onToggleDone,
-  onDelete,
-}: {
-  row: BoardRowT;
-  zoom: number;
-  draft: string | undefined;
-  registerEl: (el: HTMLTextAreaElement | null) => void;
-  onChange: (value: string) => void;
-  onBlur: () => void;
-  onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
-  onToggleDone: () => void;
-  onDelete: () => void;
-}) {
-  const value = draft ?? row.content;
-  const taRef = useRef<HTMLTextAreaElement | null>(null);
-
-  const setRef = useCallback(
-    (el: HTMLTextAreaElement | null) => {
-      taRef.current = el;
-      registerEl(el);
-      grow(el);
-    },
-    [registerEl]
-  );
-
-  // 内容或缩放变化时重算高度
-  useEffect(() => {
-    grow(taRef.current);
-  }, [value, zoom]);
-
-  return (
-    <div
-      className={`group flex items-start gap-2 px-3 py-1 border-b border-black/5 ${
-        row.done ? "opacity-60" : ""
-      }`}
-    >
-      <button
-        onClick={onToggleDone}
-        className={`shrink-0 mt-[0.2em] w-[1.1em] h-[1.1em] rounded border flex items-center justify-center transition-colors ${
-          row.done
-            ? "bg-emerald-500 border-emerald-500 text-white"
-            : "border-gray-300 bg-white hover:border-emerald-500"
-        }`}
-        style={{ fontSize: "0.75em" }}
-        title={row.done ? "标记未完成" : "标记完成"}
-      >
-        {row.done ? "✓" : ""}
-      </button>
-      <textarea
-        ref={setRef}
-        value={value}
-        rows={1}
-        onChange={(e) => {
-          onChange(e.target.value);
-          grow(e.target);
-        }}
-        onBlur={onBlur}
-        onKeyDown={onKeyDown}
-        placeholder="……"
-        className={`flex-1 min-w-0 bg-transparent outline-none resize-none leading-relaxed placeholder:text-gray-300 ${
-          row.done ? "line-through text-gray-400" : "text-gray-800"
-        }`}
-        style={{ fontSize: "0.9em", height: "auto", overflow: "hidden" }}
-      />
-      <button
-        onClick={onDelete}
-        className="shrink-0 mt-[0.15em] p-0.5 rounded text-gray-300 hover:text-red-500 hover:bg-black/5 transition-colors opacity-0 group-hover:opacity-100"
-        style={{ fontSize: "0.7em" }}
-        title="删除此行"
-      >
-        <Trash2 className="w-3 h-3" />
-      </button>
-    </div>
   );
 }
