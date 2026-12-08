@@ -17,6 +17,8 @@ import {
   ChevronRight,
   ZoomIn,
   ZoomOut,
+  Archive,
+  ArchiveRestore,
 } from "lucide-react";
 import { useNavigate } from "react-router";
 
@@ -36,6 +38,7 @@ type BoardColumnT = {
   title: string;
   content: string;
   color: string;
+  archived: boolean;
   updatedAt: Date | string;
 };
 
@@ -44,6 +47,7 @@ export default function Board() {
   const navigate = useNavigate();
   const utils = trpc.useUtils();
 
+  const [showArchived, setShowArchived] = useState(false);
   const [saveStatus, setSaveStatus] = useState("");
   // 每列的本地草稿和防抖计时器（与便签同一套保存策略）
   const drafts = useRef<Record<number, string>>({});
@@ -65,7 +69,7 @@ export default function Board() {
   }, [zoom]);
 
   const { data, isLoading: boardLoading } = trpc.board.list.useQuery(
-    undefined,
+    { archived: showArchived },
     { enabled: isAuthenticated }
   );
   const columns = (data?.columns as BoardColumnT[] | undefined) ?? [];
@@ -230,6 +234,11 @@ export default function Board() {
     [deleteColumn]
   );
 
+  // 归档只是打个标记：这一列从主视图消失，进入"已归档"视图，文字完整保留
+  const handleToggleArchive = useCallback((col: BoardColumnT) => {
+    updateColumnRef.current.mutate({ id: col.id, archived: !col.archived });
+  }, []);
+
   const handleAddColumn = useCallback(() => {
     addColumn.mutate({
       title: "",
@@ -342,6 +351,30 @@ export default function Board() {
         </div>
       </div>
 
+      {/* 工具栏：新建列 / 归档视图切换 */}
+      <div className="flex items-center gap-3 px-4 py-2 border-b border-gray-100 bg-white/60 shrink-0">
+        {!showArchived && (
+          <Button onClick={handleAddColumn} disabled={addColumn.isPending} size="sm">
+            {addColumn.isPending ? (
+              <Loader2 className="w-4 h-4 animate-spin mr-1" />
+            ) : (
+              <Plus className="w-4 h-4 mr-1" />
+            )}
+            新建一列
+          </Button>
+        )}
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setShowArchived((v) => !v)}
+        >
+          {showArchived ? "返回使用中" : "查看已归档"}
+        </Button>
+        <span className="text-xs text-gray-400 ml-auto">
+          {showArchived ? `已归档 ${columns.length} 列` : `使用中 ${columns.length} 列`}
+        </span>
+      </div>
+
       {/* 宽表：列贴在一起，横向滑动；列内是便签式自由文本 */}
       <div className="flex-1 overflow-auto">
         <div
@@ -359,6 +392,7 @@ export default function Board() {
               onTitleBlur={() => flushTitle(col.id)}
               onMove={(dir) => moveColumn.mutate({ id: col.id, dir })}
               onCycleColor={() => handleCycleColor(col)}
+              onToggleArchive={() => handleToggleArchive(col)}
               onDeleteColumn={() => handleDeleteColumn(col)}
               onEdit={handleEdit}
               registerEditor={(el) => {
@@ -373,7 +407,8 @@ export default function Board() {
             />
           ))}
 
-          {/* 新建列 */}
+          {/* 新建列（归档视图下不显示） */}
+          {!showArchived && (
           <button
             onClick={handleAddColumn}
             disabled={addColumn.isPending}
@@ -387,6 +422,14 @@ export default function Board() {
             )}
             <span className="text-xs">新建一列</span>
           </button>
+          )}
+
+          {/* 归档视图为空时的提示 */}
+          {showArchived && columns.length === 0 && (
+            <p className="self-center mx-auto text-gray-400" style={{ fontSize: "1em" }}>
+              暂无已归档的列。完成的事项可以点列头的归档按钮收进来。
+            </p>
+          )}
         </div>
       </div>
     </div>
@@ -404,6 +447,7 @@ function ColumnCard({
   onTitleBlur,
   onMove,
   onCycleColor,
+  onToggleArchive,
   onDeleteColumn,
   onEdit,
   registerEditor,
@@ -416,6 +460,7 @@ function ColumnCard({
   onTitleBlur: () => void;
   onMove: (dir: "left" | "right") => void;
   onCycleColor: () => void;
+  onToggleArchive: () => void;
   onDeleteColumn: () => void;
   onEdit: (id: number, content: string) => void;
   registerEditor: (el: HTMLDivElement | null) => void;
@@ -482,6 +527,17 @@ function ColumnCard({
             style={{ background: COLOR_BG[colorKey] }}
             title="换颜色"
           />
+          <button
+            onClick={onToggleArchive}
+            className="p-1 rounded text-gray-400 hover:text-gray-700 hover:bg-black/5 transition-colors"
+            title={col.archived ? "恢复到使用中" : "归档"}
+          >
+            {col.archived ? (
+              <ArchiveRestore className="w-3.5 h-3.5" />
+            ) : (
+              <Archive className="w-3.5 h-3.5" />
+            )}
+          </button>
           <button
             onClick={onDeleteColumn}
             className="p-1 rounded text-gray-400 hover:text-red-600 hover:bg-black/5 transition-colors"
