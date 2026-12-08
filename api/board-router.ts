@@ -11,18 +11,23 @@ export const COLUMN_COLORS = ["yellow", "green", "blue", "pink"] as const;
  * 用户敲的 "[ ]"、"**加粗**" 等都只是普通文字，与便签同一套约定。 */
 
 export const boardRouter = createRouter({
-  // 一次拉取该用户所有列，按 position 排序
-  list: authedQuery.query(async ({ ctx }) => {
-    const db = getDb();
+  // 拉取该用户的列，按 position 排序；默认只取使用中的，归档视图传 archived: true
+  list: authedQuery
+    .input(z.object({ archived: z.boolean().default(false) }).optional())
+    .query(async ({ ctx, input }) => {
+      const db = getDb();
+      const archived = input?.archived ?? false;
 
-    const cols = await db
-      .select()
-      .from(boardColumns)
-      .where(eq(boardColumns.userId, ctx.user.id))
-      .orderBy(asc(boardColumns.position), asc(boardColumns.id));
+      const cols = await db
+        .select()
+        .from(boardColumns)
+        .where(
+          and(eq(boardColumns.userId, ctx.user.id), eq(boardColumns.archived, archived))
+        )
+        .orderBy(asc(boardColumns.position), asc(boardColumns.id));
 
-    return { columns: cols };
-  }),
+      return { columns: cols };
+    }),
 
   addColumn: authedQuery
     .input(
@@ -63,6 +68,7 @@ export const boardRouter = createRouter({
         title: z.string().max(255).optional(),
         content: z.string().max(20000).optional(),
         color: z.enum(COLUMN_COLORS).optional(),
+        archived: z.boolean().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -81,6 +87,7 @@ export const boardRouter = createRouter({
       if (input.title !== undefined) patch.title = input.title;
       if (input.content !== undefined) patch.content = input.content;
       if (input.color !== undefined) patch.color = input.color;
+      if (input.archived !== undefined) patch.archived = input.archived;
       if (Object.keys(patch).length > 0) {
         await db.update(boardColumns).set(patch).where(eq(boardColumns.id, input.id));
       }

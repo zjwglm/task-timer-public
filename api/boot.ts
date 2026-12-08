@@ -57,6 +57,7 @@ async function ensureBoardTables() {
       \`title\` varchar(255) NOT NULL DEFAULT '',
       \`content\` text NOT NULL,
       \`color\` varchar(20) NOT NULL DEFAULT 'yellow',
+      \`archived\` tinyint(1) NOT NULL DEFAULT 0,
       \`position\` bigint NOT NULL DEFAULT 0,
       \`createdAt\` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
       \`updatedAt\` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -72,6 +73,16 @@ async function ensureBoardTables() {
     } catch (e) {
       const errno = (e as { errno?: number })?.errno;
       if (errno !== 1060) throw e; // 1060 = Duplicate column name
+    }
+
+    // 归档字段：新装的库上面 CREATE 已带 archived；老库在这里补上（已存在报 1060，忽略）
+    try {
+      await conn.query(
+        `ALTER TABLE \`board_columns\` ADD COLUMN \`archived\` tinyint(1) NOT NULL DEFAULT 0 AFTER \`color\``
+      );
+    } catch (e) {
+      const errno = (e as { errno?: number })?.errno;
+      if (errno !== 1060) throw e;
     }
 
     // 2) 如果早期版本的 board_rows 表还在，把每列的行拼成自由文本迁到 content 里
