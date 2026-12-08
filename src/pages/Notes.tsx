@@ -23,7 +23,8 @@ type NoteColor = "yellow" | "green" | "blue" | "pink";
 const COLOR_STYLES: Record<NoteColor, string> = {
   yellow: "bg-yellow-100",
   green: "bg-green-100",
-  blue: "bg-blue-100",
+  // 存储字段里的 "blue" 历史名称不变，显示色已改为浅紫
+  blue: "bg-purple-100",
   pink: "bg-pink-100",
 };
 
