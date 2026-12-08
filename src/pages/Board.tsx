@@ -29,7 +29,8 @@ const COLOR_ORDER: ColumnColor[] = ["yellow", "green", "blue", "pink"];
 const COLOR_BG: Record<ColumnColor, string> = {
   yellow: "#fefce8",
   green: "#f0fdf4",
-  blue: "#eff6ff",
+  // 存储字段里的 "blue" 历史名称不变，显示色已改为浅紫（purple-100）
+  blue: "#f3e8ff",
   pink: "#fdf2f8",
 };
 
